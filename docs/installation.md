@@ -28,7 +28,7 @@ install -m 755 continuum "$HOME/.local/bin/continuum"
 In PowerShell, with the archive and matching checksum in the current directory:
 
 ```powershell
-$archive = 'continuum-v0.1.0-x86_64-pc-windows-msvc.zip'
+$archive = 'continuum-v0.1.1-x86_64-pc-windows-msvc.zip'
 $expected = ((Get-Content -LiteralPath "$archive.sha256" -Raw).Trim() -split '\s+')[0]
 $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($actual -ine $expected) { throw 'Continuum checksum mismatch' }

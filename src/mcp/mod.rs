@@ -214,7 +214,7 @@ impl Server {
         respond(result, &context, message)
     }
 
-    #[tool(description = "List active terminal IDs when omitted, or read status and delta, tail, full retained history, or screen. Compact (default) and plain share cursors; raw uses a separate byte cursor and base64. Use bounded wait_ms and pass the returned next_cursor for delta reads.", output_schema = object_output_schema::<CheckResult>())]
+    #[tool(description = "List active terminal IDs when omitted, or read status and delta, tail, full retained history, or screen. Compact (default) and plain share cursors; raw uses a separate byte cursor and base64. Use bounded wait_ms and pass the returned next_cursor for delta reads.", output_schema = object_output_schema::<CheckResult>(), annotations(read_only_hint = true, open_world_hint = false))]
     async fn terminal_check(
         &self,
         Parameters(args): Parameters<CheckArgs>,

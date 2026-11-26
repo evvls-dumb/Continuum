@@ -18,6 +18,11 @@ async fn discover_persist_and_close() {
         .map(|tool| {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
             assert!(tool["outputSchema"].is_object(), "{tool}");
+            assert_eq!(
+                tool["annotations"]["readOnlyHint"] == true,
+                tool["name"] == "terminal_check",
+                "{tool}"
+            );
             tool["name"].as_str().unwrap()
         })
         .collect();
@@ -293,6 +298,53 @@ async fn available_secondary_shells_and_large_unicode_command() {
         .await;
     assert_eq!(response["command_state"], "completed", "{response}");
     wait_for(&mut client, &id, "UNICODE: español and 世界").await;
+    client.finish().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn conpty_tracks_wrapped_markers_after_screen_scrolling() {
+    let mut client = Mcp::start(&[]).await;
+    for cols in [10, 64, 80, 120] {
+        let id = client
+            .create(json!({"shell":"powershell","cols":cols}))
+            .await;
+        let output = client
+            .command(
+                &id,
+                "1..80 | ForEach-Object { [Console]::WriteLine('row for scrolling') }",
+            )
+            .await;
+        assert_eq!(
+            output["command_state"], "completed",
+            "cols {cols}: {output}"
+        );
+        let silent = client
+            .command(&id, "$env:CONTINUUM_WRAP_TEST = 'set'")
+            .await;
+        assert_eq!(
+            silent["command_state"], "completed",
+            "cols {cols}: {silent}"
+        );
+        let recovered = client
+            .command(&id, "[Console]::WriteLine($env:CONTINUUM_WRAP_TEST)")
+            .await;
+        assert_eq!(
+            recovered["command_state"], "completed",
+            "cols {cols}: {recovered}"
+        );
+        assert!(
+            recovered["output"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .any(|line| line.trim() == "set"),
+            "cols {cols}: {recovered}"
+        );
+        client
+            .ok("terminal_close", json!({"id":id,"force":true}))
+            .await;
+    }
     client.finish().await;
 }
 

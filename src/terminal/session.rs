@@ -893,7 +893,7 @@ impl Session {
     }
 
     fn read_loop(&self, mut reader: Box<dyn Read + Send>) {
-        let mut decoder = Decoder::new(&self.marker);
+        let mut decoder = Decoder::new(&self.marker, self.info.cols);
         let mut buffer = [0; 8192];
         loop {
             match reader.read(&mut buffer) {
