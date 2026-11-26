@@ -1,0 +1,9 @@
+interface:
+  display_name: "Continuum"
+  short_description: "Manage persistent interactive terminals"
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "continuum"
+      description: "Continuum local terminal server"
+      transport: "stdio"

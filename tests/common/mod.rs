@@ -1,0 +1,125 @@
+use std::{path::Path, process::Stdio, time::Duration};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+};
+
+pub struct Mcp {
+    child: Child,
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+    next: u64,
+}
+
+impl Mcp {
+    pub async fn start(args: &[&str]) -> Self {
+        Self::start_at(Path::new(env!("CARGO_BIN_EXE_continuum")), args).await
+    }
+
+    pub async fn start_at(executable: &Path, args: &[&str]) -> Self {
+        let mut child = Command::new(executable)
+            .arg("serve")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut client = Self {
+            child,
+            input,
+            output,
+            next: 1,
+        };
+        let result = client.request("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"continuum-test","version":"1"}})).await;
+        assert_eq!(result["protocolVersion"], "2025-11-25", "{result}");
+        assert!(result["capabilities"].get("tools").is_some(), "{result}");
+        client
+            .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await;
+        client
+    }
+
+    pub async fn send(&mut self, value: Value) {
+        self.input
+            .write_all(format!("{value}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    pub async fn begin(&mut self, method: &str, params: Value) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        id
+    }
+
+    pub async fn response(&mut self) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(12), self.output.next_line())
+            .await
+            .expect("MCP response timed out")
+            .unwrap()
+            .expect("MCP output ended early");
+        serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("non-protocol stdout {line:?}: {error}"))
+    }
+
+    pub async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.begin(method, params).await;
+        loop {
+            let response = self.response().await;
+            if response["id"] == id {
+                assert!(response.get("error").is_none(), "{response}");
+                return response["result"].clone();
+            }
+        }
+    }
+
+    pub async fn tool(&mut self, name: &str, args: Value) -> Value {
+        self.request("tools/call", json!({"name":name,"arguments":args}))
+            .await
+    }
+
+    pub async fn ok(&mut self, name: &str, args: Value) -> Value {
+        let result = self.tool(name, args).await;
+        assert_ne!(result["isError"], true, "{name}: {result}");
+        result["structuredContent"].clone()
+    }
+
+    pub async fn create(&mut self, args: Value) -> String {
+        let result = self.ok("terminal_create", args).await;
+        assert_eq!(result["state"], "active", "{result}");
+        result["id"].as_str().unwrap().to_string()
+    }
+
+    pub async fn command(&mut self, id: &str, command: &str) -> Value {
+        self.ok(
+            "terminal_execute",
+            json!({"id":id,"command":command,"wait_ms":3000}),
+        )
+        .await
+    }
+
+    pub async fn finish(mut self) {
+        drop(self.input);
+        let status = tokio::time::timeout(Duration::from_secs(8), self.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
+}
+
+pub fn shell() -> &'static str {
+    if cfg!(windows) { "powershell" } else { "bash" }
+}
+
+pub fn select<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
+}
