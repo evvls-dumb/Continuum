@@ -1,37 +1,60 @@
 # Continuum
 
-**Persistent terminals for coding agents.**
+![Continuum logo and wordmark](docs/assets/continuum-banner.png)
 
-Continuum is a local MCP server that gives your agent real terminal sessions. Start a development server, watch a build, or work in a REPL. Each session keeps its working directory, shell variables, and foreground process between tool calls.
+**Persistent terminals for AI coding agents.**
 
-[Install](#install) · [Clients](#clients) · [Try it](#try-it) · [Benchmarks](#benchmarks)
+Start a dev server, leave a test watcher running, or keep a Python REPL open while your agent edits code. When the agent comes back, it can read what happened and pick up in the same shell, with its working directory, variables, and foreground process intact.
+
+Continuum is a local Model Context Protocol (MCP) server. It gives a coding agent separate, named terminal sessions through four tools.
+
+[Install](#install) · [Try it](#try-it) · [Clients](#clients) · [Benchmarks](#benchmarks)
+
+## When a terminal needs to stay open
+
+Imagine your agent starts the app in one terminal and runs tests in another. While the app keeps serving requests, the agent can collect test output, make a change, and return to the app terminal to see the next log lines. Each session has its own terminal ID and shell state.
+
+```mermaid
+flowchart LR
+    Agent["Coding agent"] <-->|MCP over stdio| Continuum
+    Continuum <--> App["app · dev server"]
+    Continuum <--> Tests["tests · test runner"]
+    Continuum <--> Repl["repl · interactive Python"]
+```
+
+Each session runs in a pseudoterminal (PTY), the same kind of interface a terminal emulator uses to drive interactive programs. That lets the agent type into a running program, send keys like `Ctrl+C`, or check the rendered screen. Sessions last for the lifetime of the Continuum server process. If the client keeps that process running across a chat context compaction, the agent can rediscover its terminals by calling `terminal_check` with no arguments.
 
 ## Install
 
-Download the archive for your OS and architecture, verify its `.sha256` file, and extract it. Run the bundled `continuum-install` from the extracted folder. [Archive verification](docs/installation.md#release-archives)
+From a release bundle, verify the archive against its `.sha256` file, extract it, and run the bundled installer from the extracted folder. From a source checkout, run `cargo build --release --locked` with stable Rust and your platform's native build tools. [Archive verification and build prerequisites](docs/installation.md)
 
-**Linux and macOS** · `~/.local/bin/continuum`
+| Platform | From an extracted bundle | From a source checkout after building |
+| --- | --- | --- |
+| Windows | `.\continuum-install.exe` | `.\target\release\continuum-install.exe` |
+| Linux and macOS | `./continuum-install` | `./target/release/continuum-install` |
 
-```sh
-./continuum-install
-```
+The installer detects supported coding agents and preselects them in a numbered menu. Press **Enter** to accept, enter numbers such as `2,3` to choose a different set, or type `none` to install only the binary. The default destination is `~/.local/bin` on Linux and macOS and `%LOCALAPPDATA%\Continuum\bin` on Windows.
 
-**Windows** · `%LOCALAPPDATA%\Continuum\bin\continuum.exe`
+Restart your client and follow its MCP approval prompts. The installer also accepts repeatable `--agent` options, `--all` for detected clients, and `--binary-only` for unattended setup. [Updates, uninstall, and manual configuration](docs/installation.md)
 
-```powershell
-.\continuum-install.exe
-```
+## Try it
 
-The installer shows a colored Continuum banner and checks the clients it detects. Press Enter to accept the selection, enter client numbers to choose your own, or type `none` for a binary-only install. Restart your clients after registration and follow their MCP approval prompts.
+Open a trusted project with a `src` directory in a registered client and paste this into chat:
 
-**From source** · Stable Rust and platform build tools
+> Use Continuum to create a terminal named `app` in this project. Run `cd src`, then run `pwd` in a separate call on the same terminal. Tell me what directory it reports, then close the terminal.
 
-```sh
-cargo build --release --locked
-./target/release/continuum-install
-```
+In Bash or PowerShell, `pwd` should report the project's `src` directory. The second call uses the same terminal ID, so the shell is still where the first call left it. For a longer workflow, ask the agent to open a second session for tests while the first runs your dev server.
 
-On Windows, run `target\release\continuum-install.exe`. See the [installation guide](docs/installation.md) for non-interactive options, updates, uninstall, and manual setup.
+### The four MCP tools
+
+| Tool | What the agent does with it |
+| --- | --- |
+| `terminal_create` | Opens a shell and returns its terminal ID. You can set the starting directory, environment, and shell. |
+| `terminal_execute` | Sends a command to the shell, types into a foreground program, or sends a control key. |
+| `terminal_check` | Lists sessions or inspects output, process state, and the current screen. Pass back `next_cursor` to read the next page of output. |
+| `terminal_close` | Closes a session and reports the cleanup it could verify. |
+
+An accepted command means the input reached the terminal. Use `terminal_check` to see whether it finished or is still running. [Tool arguments and result fields](docs/protocol.md)
 
 ## Clients
 
@@ -45,45 +68,54 @@ On Windows, run `target\release\continuum-install.exe`. See the [installation gu
 | GitHub Copilot CLI | `copilot` | User |
 | VS Code, OpenCode, Cline, Zed, and other local MCP clients | [Manual configuration](docs/installation.md#manual-registration) | Client-managed |
 
-Continuum installs its bundled workflow skill for Codex and Claude Code. For other clients, the MCP tool descriptions provide the usage instructions.
+Codex and Claude Code also get a bundled workflow skill. Other clients can use the instructions in the MCP tool descriptions. [Platform and shell support](docs/compatibility.md)
 
-## Try it
+## Reading noisy output
 
-Open a chat in a trusted project and give your agent a task that spans several terminal calls:
+The default `compact` view keeps useful output in sight by folding long runs of identical lines and some progress updates. This is what a burst of repeated warnings can look like in a compact page:
 
-> Use Continuum to create a terminal in this project. Run `cd` into a subdirectory, then confirm in a separate call that the working directory persisted. Close the terminal when finished.
+```text
+warning: dependency metadata unavailable; continuing with cached metadata
+[previous line repeated 119 times]
+```
 
-| Tool | What it does |
+The first line stays intact, and later unique lines remain visible. You can switch views depending on what the agent needs to inspect.
+
+| View | Use it for |
 | --- | --- |
-| `terminal_create` | Starts a PTY-backed shell and returns its ID. |
-| `terminal_execute` | Sends a command, foreground input, or a control key such as `CTRL_C`. |
-| `terminal_check` | Lists sessions or reads output, command state, or the rendered screen. |
-| `terminal_close` | Closes a session and reports the cleanup it verified. |
+| `compact` | Reading logs with repeated warnings or frequent progress updates. |
+| `plain` | Reading the original normalized text. It shares cursors with `compact`. |
+| `raw` | Inspecting exact retained terminal bytes, including escape sequences. It uses a separate cursor and returns base64. |
+| `mode: "screen"` | Seeing the current screen of an interactive terminal program. |
 
-Use the returned ID to keep working in the same shell. Pass `next_cursor` back to `terminal_check` to read only new output. Sessions last as long as the Continuum process, including across chat context compaction when the client keeps that process running.
+Output history is bounded. If an old cursor falls behind retained output, the next read reports a `history_gap` and resumes at the oldest available position. [Output modes and cursors](docs/protocol.md#create-and-check)
 
-**Command warnings** pause recognized high-impact commands before writing them to the terminal. The advisory respects the user's authorization and can be disabled for the current server process. Continuum runs with the local account's permissions. [Security model](SECURITY.md)
+## Command warnings and permissions
+
+Continuum holds commands that match known high-impact patterns before sending them to the shell. The agent can explain the warning and ask for permission. Once the exact action is authorized, the agent can resend it with `confirm_dangerous: true`.
+
+The advisory uses a limited set of patterns. The server runs with the privileges of the local account, and client permission and project-trust rules still apply. [Security model](SECURITY.md) · [Advisory controls](docs/protocol.md#command-advisory)
 
 ## Benchmarks
 
-Compact output is the default. It groups consecutive repeated lines and supported progress updates, preserving unique lines and reporting omissions. Use `plain` with the same cursor to read the original normalized output, or `raw` with its own cursor for exact retained PTY bytes.
+These measurements counted `o200k_base` tokens in complete tool results from the same output page on a real Windows PTY.
 
 | Windows PTY fixture | Plain tokens | Compact tokens | Reduction |
 | --- | ---: | ---: | ---: |
-| 120 repeated warning lines | 1,789 | 509 | 71.55% |
-| Mixed build logs | 6,062 | 4,275 | 29.48% |
+| 120 repeated warning lines | 1,789 | 509 | **71.55%** |
+| Mixed build logs | 6,062 | 4,275 | **29.48%** |
 | Unique lines | 2,322 | 2,322 | 0% |
 | Native progress updates | 511 | 511 | 0% |
 
-The Windows launch benchmark counted `o200k_base` tokens in complete structured tool results. The median startup and MCP handshake took **11.2 ms**, PTY startup took **202.6 ms**, and a retained output read took **0.31 ms**. Results vary with workload, hardware, and tokenizer. [Methodology and full results](docs/verification.md)
+In the same release-build run, the median startup and MCP handshake took **11.2 ms**, opening a PTY took **202.6 ms**, and reading retained output took **0.31 ms**. Savings depend on the workload, tokenizer, and client. [Hardware, methodology, and full results](docs/verification.md)
 
 ```sh
 cargo build --release --locked
 uv run scripts/measure.py target/release/continuum --samples 20
 ```
 
-On Windows, pass `target/release/continuum.exe`. Use `--demo` to try the workflow instead of running the benchmark.
+On Windows, pass `target/release/continuum.exe`. Use `--demo` to watch the script exercise persistent shell state and a live Python REPL.
 
 ## Project links
 
-[Protocol](docs/protocol.md) · [Compatibility](docs/compatibility.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Architecture](docs/architecture.md) · [Protocol](docs/protocol.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
