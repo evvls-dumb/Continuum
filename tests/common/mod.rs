@@ -93,7 +93,11 @@ impl Mcp {
     }
 
     pub async fn create(&mut self, args: Value) -> String {
-        let mut result = self.ok("terminal_create", args).await;
+        let result = self.ok("terminal_create", args).await;
+        self.wait_for_ready(result).await
+    }
+
+    pub async fn wait_for_ready(&mut self, mut result: Value) -> String {
         let id = result["id"].as_str().unwrap().to_string();
         let mut cursor = result["output_cursor"].clone();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
@@ -138,25 +142,13 @@ impl Mcp {
                 snapshot["output"].as_str().unwrap(),
             ]
             .concat();
+            let history_gap = result["history_gap"] == true || snapshot["history_gap"] == true;
             result
                 .as_object_mut()
                 .unwrap()
                 .extend(snapshot.as_object().unwrap().clone());
             result["output"] = Value::String(output);
-        }
-        if cfg!(windows)
-            && matches!(
-                result["command_state"].as_str(),
-                Some("submitted" | "running")
-            )
-        {
-            let raw = self
-                .ok(
-                    "terminal_check",
-                    json!({"id":id,"mode":"tail","format":"raw","max_bytes":1024}),
-                )
-                .await;
-            result["raw_tail_base64"] = raw["output"].clone();
+            result["history_gap"] = Value::Bool(history_gap);
         }
         result
     }
