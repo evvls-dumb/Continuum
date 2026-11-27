@@ -26,7 +26,7 @@ struct Cli {
 enum Command {
     /// Run the local MCP server over stdio.
     Serve(Settings),
-    /// Register Continuum and install its skill for detected agents.
+    /// Register Continuum with coding agents and install supported workflow skills.
     Setup(setup::Options),
     /// Remove settings and skill files owned by a previous setup.
     Uninstall(setup::Options),

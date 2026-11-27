@@ -17,9 +17,11 @@ if ($Tag -ne "v$version") { throw "Tag $Tag does not match Cargo package version
 
 $isWindowsTarget = $Target.Contains('-windows-')
 $binary = if ($isWindowsTarget) { 'continuum.exe' } else { 'continuum' }
-$build = Join-Path (Join-Path (Join-Path $BuildRoot $Target) 'release') $binary
+$installer = if ($isWindowsTarget) { 'continuum-install.exe' } else { 'continuum-install' }
+$build = Join-Path (Join-Path $BuildRoot $Target) 'release'
 $files = @{
-    $binary = (Get-Item -LiteralPath $build).FullName
+    $binary = (Get-Item -LiteralPath (Join-Path $build $binary)).FullName
+    $installer = (Get-Item -LiteralPath (Join-Path $build $installer)).FullName
     'README.md' = Join-Path $repo 'README.md'
     'LICENSE' = Join-Path $repo 'LICENSE'
     'installation.md' = Join-Path $repo 'docs/installation.md'
@@ -37,6 +39,8 @@ try {
     if ($isWindowsTarget) {
         Compress-Archive -LiteralPath @($files.Keys | ForEach-Object { Join-Path $stage $_ }) -DestinationPath $archive
     } else {
+        chmod 755 (Join-Path $stage $binary) (Join-Path $stage $installer)
+        if ($LASTEXITCODE -ne 0) { throw "chmod failed with exit code $LASTEXITCODE" }
         tar -czf $archive -C $stage @($files.Keys)
         if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
     }

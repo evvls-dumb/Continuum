@@ -237,6 +237,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 name = "continuum-mcp"
 version = "0.1.1"
 dependencies = [
+ "anstream",
  "base64",
  "clap",
  "portable-pty",
@@ -250,6 +251,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "toml_edit",
  "tracing",
  "tracing-subscriber",

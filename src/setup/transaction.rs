@@ -1,76 +1,99 @@
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    ffi::{OsStr, OsString},
+    fs::File,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
+use uuid::Uuid;
+
+use super::fs_guard::Directory;
+
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
-fn parent(path: &Path) -> Result<&Path, String> {
-    let parent = path.parent().ok_or("configuration path has no parent")?;
-    for ancestor in parent.ancestors() {
-        match fs::symlink_metadata(ancestor) {
-            Ok(info) if info.file_type().is_symlink() || !info.is_dir() => {
-                return Err(format!(
-                    "configuration directory is linked or invalid: {}",
-                    ancestor.display()
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("could not inspect {}: {error}", ancestor.display())),
+struct Target {
+    directory: Directory,
+    name: OsString,
+}
+
+impl Target {
+    fn open(path: &Path, create: bool) -> io::Result<Self> {
+        let path = std::path::absolute(path)?;
+        let malformed = || io::Error::new(io::ErrorKind::InvalidInput, "expected a file path");
+        if path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(malformed());
         }
+        let parent = path.parent().ok_or_else(malformed)?;
+        let name = path.file_name().ok_or_else(malformed)?.to_owned();
+        Ok(Self {
+            directory: Directory::open(parent, create)?,
+            name,
+        })
     }
-    Ok(parent)
+
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        let file = match self.directory.open_file(&self.name) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let too_large = || io::Error::new(io::ErrorKind::InvalidData, "file exceeds 16 MiB");
+        if file.metadata()?.len() > MAX_FILE {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(too_large());
+        }
+        Ok(Some(bytes))
+    }
+
+    fn verify(&self, path: &Path, expected: &Option<Vec<u8>>) -> Result<(), String> {
+        if &self
+            .read()
+            .map_err(|error| format!("could not read {path:?}: {error}"))?
+            != expected
+        {
+            return Err(format!(
+                "{path:?} changed during setup; close the client and retry"
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    parent(path)?;
-    match fs::symlink_metadata(path) {
-        Ok(info) if !info.file_type().is_file() || info.len() > MAX_FILE => {
-            return Err(format!(
-                "expected a regular file up to 16 MiB at {}",
-                path.display()
-            ));
-        }
-        Ok(_) => {}
+    match Target::open(path, false) {
+        Ok(target) => target.read(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("could not inspect {}: {error}", path.display())),
+        Err(error) => Err(error),
     }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    if bytes.len() as u64 > MAX_FILE {
-        return Err(format!("{} exceeds 16 MiB", path.display()));
-    }
-    Ok(Some(bytes))
+    .map_err(|error| format!("could not read {path:?}: {error}"))
 }
 
-pub(super) fn lock(path: &Path) -> Result<File, String> {
-    let parent = parent(path)?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let _ = read(path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|error| {
-            format!(
-                "could not open installation lock {}: {error}",
-                path.display()
-            )
-        })?;
+pub(super) struct Lock {
+    _file: File,
+    _target: Target,
+}
+
+pub(super) fn lock(path: &Path) -> Result<Lock, String> {
+    let target = Target::open(path, true)
+        .map_err(|error| format!("could not open installation lock {path:?}: {error}"))?;
+    let file = target
+        .directory
+        .open_lock(&target.name)
+        .map_err(|error| format!("could not open installation lock {path:?}: {error}"))?;
     file.try_lock().map_err(|_| {
-        format!(
-            "installation is busy at {}; retry after the other setup process exits",
-            path.display()
-        )
+        format!("installation is busy at {path:?}; retry after the other setup process exits")
     })?;
-    Ok(file)
+    Ok(Lock {
+        _file: file,
+        _target: target,
+    })
 }
 
 pub(super) struct Edit {
@@ -80,69 +103,59 @@ pub(super) struct Edit {
     pub backup: bool,
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
-    let parent = parent(path)?;
-    let result = (|| -> io::Result<()> {
-        fs::create_dir_all(parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        if let Ok(meta) = fs::symlink_metadata(path) {
-            temp.as_file().set_permissions(meta.permissions())?;
-        }
-        temp.write_all(data)?;
-        temp.as_file().sync_all()?;
-        temp.persist(path).map_err(|err| err.error)?;
-        Ok(())
-    })();
-    result.map_err(|error| format!("could not replace {}: {error}", path.display()))
-}
-
-fn replace(path: &Path, expected: &Option<Vec<u8>>, new: &Option<Vec<u8>>) -> Result<(), String> {
-    if &read(path)? != expected {
-        return Err(format!(
-            "{} changed during setup; close the client and retry",
-            path.display()
-        ));
-    }
+fn replace(
+    target: &Target,
+    path: &Path,
+    expected: &Option<Vec<u8>>,
+    new: &Option<Vec<u8>>,
+) -> Result<(), String> {
+    target.verify(path, expected)?;
     match new {
-        Some(data) => atomic_write(path, data),
-        None => fs::remove_file(path)
-            .map_err(|error| format!("could not remove {}: {error}", path.display())),
+        Some(data) => target
+            .directory
+            .write(&target.name, data, expected.is_some())
+            .map_err(|error| format!("could not write {path:?}: {error}")),
+        None => target
+            .directory
+            .remove(&target.name)
+            .map_err(|error| format!("could not remove {path:?}: {error}")),
     }
 }
 
 pub(super) fn commit(edits: &[Edit]) -> Result<Vec<PathBuf>, String> {
-    let edits: Vec<_> = edits.iter().filter(|e| e.before != e.after).collect();
+    let edits: Vec<_> = edits
+        .iter()
+        .filter(|e| e.before != e.after)
+        .map(|edit| {
+            Target::open(&edit.path, edit.after.is_some())
+                .map(|target| (edit, target))
+                .map_err(|error| format!("could not open parent of {:?}: {error}", edit.path))
+        })
+        .collect::<Result<_, _>>()?;
     let mut backups = Vec::new();
-    for edit in &edits {
+    for (edit, target) in &edits {
         if edit.backup
             && let Some(original) = &edit.before
         {
-            let parent = parent(&edit.path)?;
-            let backup = tempfile::Builder::new()
-                .prefix(".continuum-backup-")
-                .tempfile_in(parent)
-                .and_then(|mut file| {
-                    file.write_all(original)?;
-                    file.as_file().sync_all()?;
-                    file.keep()
-                        .map(|(_, path)| path)
-                        .map_err(|error| error.error)
-                })
-                .map_err(|error| format!("could not back up {}: {error}", edit.path.display()))?;
-            backups.push(backup);
+            target.verify(&edit.path, &edit.before)?;
+            let name = format!(".continuum-backup-{}", Uuid::new_v4());
+            target
+                .directory
+                .write(OsStr::new(&name), original, false)
+                .map_err(|error| format!("could not back up {:?}: {error}", edit.path))?;
+            backups.push(edit.path.with_file_name(name));
         }
     }
-    for (index, edit) in edits.iter().enumerate() {
-        if let Err(error) = replace(&edit.path, &edit.before, &edit.after) {
+    for (index, (edit, target)) in edits.iter().enumerate() {
+        if let Err(error) = replace(target, &edit.path, &edit.before, &edit.after) {
             let rollback_errors: Vec<_> = edits[..index]
                 .iter()
                 .rev()
-                .filter_map(|edit| replace(&edit.path, &edit.after, &edit.before).err())
+                .filter_map(|(edit, target)| {
+                    replace(target, &edit.path, &edit.after, &edit.before).err()
+                })
                 .collect();
-            let backup_paths: Vec<_> = backups
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect();
+            let backup_paths: Vec<_> = backups.iter().map(|path| format!("{path:?}")).collect();
             return Err(format!(
                 "{error}{}{}",
                 if rollback_errors.is_empty() {
@@ -163,13 +176,16 @@ pub(super) fn commit(edits: &[Edit]) -> Result<Vec<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
     fn rolls_back_if_a_subsequent_file_changed() {
         let temp = tempfile::tempdir().unwrap();
-        let first = temp.path().join("config");
-        let second = temp.path().join("skill");
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let first = root.join("config");
+        let second = root.join("skill");
         fs::write(&first, "original secret").unwrap();
         fs::write(&second, "user change").unwrap();
         let error = commit(&[
@@ -190,11 +206,14 @@ mod tests {
         assert!(!error.contains("original secret"));
         assert_eq!(fs::read_to_string(first).unwrap(), "original secret");
         assert_eq!(fs::read_to_string(second).unwrap(), "user change");
-        assert!(fs::read_dir(temp.path()).unwrap().any(|e| {
-            e.unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".continuum-backup-")
-        }));
+        assert!(
+            fs::read_dir(&root).unwrap().any(|e| {
+                e.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".continuum-backup-")
+            }),
+            "{error}"
+        );
     }
 }

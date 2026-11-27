@@ -4,14 +4,16 @@
 
 | Check | Result |
 |---|---|
-| Locked test suite | 21 tests passed on Windows x86-64 and 21 on Ubuntu x86-64 under WSL2. |
+| Locked test suite | 30 tests passed on Windows x86-64 and 31 on Ubuntu x86-64 under WSL2. |
 | Real PTY stress | Both environments opened 16 simultaneous sessions, wrote concurrently, verified isolation and eviction, and closed a live output producer. |
 | MCP protocol | Subprocess tests covered handshake, four-tool discovery, input validation, output cursors, cancellable polling, foreground checks, and EOF shutdown. |
 | Shells | Windows PowerShell 5.1, PowerShell 7, and cmd. Linux Bash and sh. Tests exercised state, Unicode, multiline input, and status where available. |
 | Client setup | Claude Code 2.1.311 connected using an isolated configuration. Codex CLI 0.171.0 resolved the stdio registration and completed the workflow through its app server. |
+| New client adapters | Isolated configuration tests covered setup and uninstall for Antigravity, Cursor, Gemini CLI, and GitHub Copilot CLI on both hosts. These checks verified the generated files, executable paths, and preservation of existing settings. |
+| Rust installer | Windows and WSL2 passed detected client registration, multi-client selection, cancellation, collision protection, replacement, and reinstall. Windows ConPTY and a Linux PTY displayed the colored banner and detected-client highlight. The verified Windows release ZIP ran its bundled installer and registered Antigravity in an isolated profile. |
 | Dependencies | Cargo Audit found no matching advisories. Cargo Deny passed advisory, license, source and dependency checks, with multiple-version and unused-allowance warnings in the dependency graph. |
 
-The `cargo llvm-cov --all-features --locked --summary-only` run on WSL2 measured **77.45%** project line coverage. The compact view measured **98.98%**, the output module **92.23%**, and the completion marker module **85.51%**. Windows-only paths receive native protocol testing separately. The total remains below the 90% target. Property tests exercise retained raw byte ordering and eviction, fragmented markers, and compact page invariants. A separate fuzz campaign has yet to run.
+The earlier v0.1.1 `cargo llvm-cov --all-features --locked --summary-only` run on WSL2 measured **77.45%** project line coverage. The compact view measured **98.98%**, the output module **92.23%**, and the completion marker module **85.51%**. Windows-only paths receive native protocol testing separately. Property tests exercise retained raw byte ordering and eviction, fragmented markers, and compact page invariants.
 
 ## Live Codex and direct MCP
 
@@ -23,14 +25,14 @@ A real Codex model turn requested one-time approval for `terminal_execute`. Afte
 
 ## Compact output
 
-The v0.1.1 benchmark used OpenAI's [tiktoken](https://github.com/openai/tiktoken) `o200k_base` tokenizer on complete structured results from the same cursor and page on a real Windows PTY. These fixtures exercise different output shapes. Actual savings depend on the workload, tokenizer, and client formatting.
+The November 28, 2026 launch benchmark measured complete structured results from the same cursor and page on a real Windows PTY. Actual savings depend on workload and client formatting. Token counts use `o200k_base`. [tiktoken](https://github.com/openai/tiktoken)
 
 | Fixture | Plain tokens | Compact tokens | Reduction |
 |---|---:|---:|---:|
-| 120 repeated warning lines | 1,794 | 514 | 71.35% |
-| Mixed unique and repeated build logs | 6,052 | 4,265 | 29.53% |
-| Unique lines | 2,302 | 2,302 | 0% |
-| Carriage-return progress on ConPTY | 500 | 500 | 0% |
+| 120 repeated warning lines | 1,789 | 509 | 71.55% |
+| Mixed unique and repeated build logs | 6,062 | 4,275 | 29.48% |
+| Unique lines | 2,322 | 2,322 | 0% |
+| Carriage-return progress on ConPTY | 511 | 511 | 0% |
 
 The native ConPTY progress fixture yielded no additional compaction. A deterministic stream test verified compaction when intermediate updates reach the server as consecutive carriage-return records. Compact and plain used identical cursors. Raw bytes remained available through a separate cursor.
 
@@ -40,13 +42,13 @@ Windows 11 build 26200, Intel Core i5-13420H, 23.7 GiB visible RAM, Rust 1.98.1,
 
 | Operation | Median | p95 |
 |---|---:|---:|
-| Process startup and MCP handshake | 6.040 ms | 6.592 ms |
-| PTY and shell ready | 159.449 ms | 240.344 ms |
-| Input write receipt | 15.366 ms | 15.700 ms |
-| Retained output read | 0.196 ms | 0.299 ms |
-| EOF shutdown with one session | 50.861 ms | 67.265 ms |
+| Process startup and MCP handshake | 11.182 ms | 17.067 ms |
+| PTY and shell ready | 202.573 ms | 244.955 ms |
+| Input write receipt | 15.040 ms | 15.766 ms |
+| Retained output read | 0.313 ms | 0.656 ms |
+| EOF shutdown with one session | 72.641 ms | 98.657 ms |
 
-One concurrent batch of 16 shell startups took 575 ms. One synthetic approximately 8 MiB output run delivered 23.4 MiB/s end-to-end in isolation. A run while the machine was building and testing measured 3.9 MiB/s. Server RSS was 8.5 MiB at idle, 14.2 MiB with 16 idle shells, and 16.5 MiB at the highest sampled point during sustained output. The 16 PowerShell processes used 1,062 MiB combined, and the foreground Python used 17.9 MiB. The OS reported no server CPU time over a one-second sample with zero sessions.
+One concurrent batch of 16 shell startups took 689 ms. A synthetic output run delivered 21.7 MiB/s end to end. Server RSS was 7.9 MiB at idle, 14.2 MiB with 16 idle shells, and 16.8 MiB at the highest sampled point during sustained output. The PowerShell processes used 1,062 MiB combined, and the foreground Python used 17.9 MiB. The OS reported no server CPU time over a one-second sample with zero sessions.
 
 ## Reproduce
 
@@ -66,4 +68,4 @@ Use `continuum.exe` for the Windows benchmark path. The demo exercises persisten
 
 ## Release status
 
-The Windows x86-64 and WSL2 builds are suitable for local evaluation. The local Windows package was built, listed, and checked against its SHA-256 file. Run the [native CI matrix](../.github/workflows/ci.yml) before a public release. The version-tag [packaging workflow](../.github/workflows/release.yml) includes archives, checksums, build provenance, and a CycloneDX job. Hosted jobs, macOS and Linux ARM64 runtime, and the Windows ARM64 toolchain remain unverified. See [security](../SECURITY.md) for shell privileges, advisory limits, cleanup evidence, and backup handling.
+Local verification covered Windows x86-64 and WSL2. The [tag workflow](../.github/workflows/release.yml) checks each archive's checksum and runs the bundled Rust installer before uploading the archive and checksum. It also generates build provenance and a CycloneDX SBOM. Hosted runs, macOS installer execution, and Linux ARM64 runtime remain pending. [Native CI matrix](../.github/workflows/ci.yml) · [Security model](../SECURITY.md)

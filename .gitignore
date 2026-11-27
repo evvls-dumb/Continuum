@@ -1,4 +1,36 @@
+# Rust build and release output
 /target/
 /dist/
+/continuum-bundle/
+*.cdx.json
+
+# Coverage and benchmark tooling
+/lcov.info
 *.profraw
 *.profdata
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+/diagnostics/
+/*.log
+/*.stdout
+/*.stderr
+/*.tmp
+*.swp
+*~
+
+# Local setup artifacts and credentials
+.continuum-backup-*
+.continuum-install-*
+.continuum-stage-*
+*.continuum.lock
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# OS metadata
+.DS_Store
+Thumbs.db

@@ -6,7 +6,7 @@ use toml_edit::{Array, DocumentMut, Item, Table, value};
 use super::Agent;
 
 pub(super) enum Config {
-    Claude(Value),
+    Json(Agent, Value),
     Codex(DocumentMut),
 }
 
@@ -15,26 +15,14 @@ impl Config {
         let contents = contents
             .map(std::str::from_utf8)
             .transpose()
-            .map_err(|_| format!("invalid UTF-8 in {}", path.display()))?;
+            .map_err(|_| format!("invalid UTF-8 in {path:?}"))?;
         let bad = || {
             format!(
-                "invalid {} configuration in {}; repair the file and retry",
-                agent.name(),
-                path.display()
+                "invalid {} configuration in {path:?}; repair the file and retry",
+                agent.name()
             )
         };
         match agent {
-            Agent::ClaudeCode => {
-                let document: Value = contents
-                    .map_or_else(|| Ok(json!({})), serde_json::from_str)
-                    .map_err(|_| bad())?;
-                if !document.is_object()
-                    || document.get("mcpServers").is_some_and(|v| !v.is_object())
-                {
-                    return Err(bad());
-                }
-                Ok(Self::Claude(document))
-            }
             Agent::Codex => {
                 let document = contents
                     .map_or_else(|| Ok(DocumentMut::new()), str::parse::<DocumentMut>)
@@ -47,12 +35,23 @@ impl Config {
                 }
                 Ok(Self::Codex(document))
             }
+            _ => {
+                let document: Value = contents
+                    .map_or_else(|| Ok(json!({})), serde_json::from_str)
+                    .map_err(|_| bad())?;
+                if !document.is_object()
+                    || document.get("mcpServers").is_some_and(|v| !v.is_object())
+                {
+                    return Err(bad());
+                }
+                Ok(Self::Json(agent, document))
+            }
         }
     }
 
     pub(super) fn contains_registration(&self) -> bool {
         match self {
-            Self::Claude(doc) => doc
+            Self::Json(_, doc) => doc
                 .get("mcpServers")
                 .and_then(|v| v.get("continuum"))
                 .is_some(),
@@ -66,12 +65,14 @@ impl Config {
 
     pub(super) fn matches(&self, command: &str) -> bool {
         match self {
-            Self::Claude(doc) => {
-                let Some(entry) = doc
-                    .get("mcpServers")
-                    .and_then(|v| v.get("continuum"))
-                    .and_then(Value::as_object)
-                else {
+            Self::Json(agent, doc) => {
+                let Some(value) = doc.get("mcpServers").and_then(|v| v.get("continuum")) else {
+                    return false;
+                };
+                if *agent != Agent::ClaudeCode {
+                    return *value == json_entry(*agent, command);
+                }
+                let Some(entry) = value.as_object() else {
                     return false;
                 };
                 entry
@@ -112,10 +113,7 @@ impl Config {
 
     pub(super) fn install(&mut self, command: &str) -> Result<(), String> {
         match self {
-            Self::Claude(doc) => {
-                doc["mcpServers"]["continuum"] =
-                    json!({"type":"stdio", "command":command, "args":["serve"]})
-            }
+            Self::Json(agent, doc) => doc["mcpServers"]["continuum"] = json_entry(*agent, command),
             Self::Codex(doc) => {
                 if doc.get("mcp_servers").is_none() {
                     let mut table = Table::new();
@@ -146,7 +144,7 @@ impl Config {
 
     pub(super) fn remove(&mut self) {
         match self {
-            Self::Claude(doc) => {
+            Self::Json(_, doc) => {
                 if let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) {
                     servers.remove("continuum");
                 }
@@ -162,10 +160,20 @@ impl Config {
 
     pub(super) fn to_bytes(&self) -> Result<Vec<u8>, String> {
         match self {
-            Self::Claude(doc) => serde_json::to_string_pretty(doc)
+            Self::Json(agent, doc) => serde_json::to_string_pretty(doc)
                 .map(|text| (text + "\n").into_bytes())
-                .map_err(|_| "could not serialize Claude Code configuration".into()),
+                .map_err(|_| format!("could not serialize {} configuration", agent.name())),
             Self::Codex(doc) => Ok(doc.to_string().into_bytes()),
         }
+    }
+}
+
+fn json_entry(agent: Agent, command: &str) -> Value {
+    match agent {
+        Agent::ClaudeCode => json!({"type":"stdio", "command":command, "args":["serve"]}),
+        Agent::Copilot => {
+            json!({"type":"local", "command":command, "args":["serve"], "env":{}, "tools":["*"]})
+        }
+        _ => json!({"command":command, "args":["serve"]}),
     }
 }

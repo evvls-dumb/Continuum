@@ -46,16 +46,7 @@ impl Shell {
     }
 
     fn locate(self) -> Option<PathBuf> {
-        let path = which::which(self.name()).ok()?;
-        // Avoid shell-script and batch-file aliases for the Windows startup executable.
-        if cfg!(windows)
-            && !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            return None;
-        }
-        Some(path)
+        locate_shell(self.name(), &std::env::var_os("PATH")?)
     }
 
     pub(crate) fn available() -> Vec<Self> {
@@ -221,6 +212,22 @@ impl Shell {
     }
 }
 
+fn locate_shell(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let paths =
+        std::env::join_paths(std::env::split_paths(path).filter(|p| p.is_absolute())).ok()?;
+    if paths.is_empty() {
+        return None;
+    }
+    which::which_in_global(name, Some(paths))
+        .ok()?
+        .find(|path| {
+            path.is_absolute()
+                // Windows starts a native executable, even if a batch alias occurs first.
+                && (!cfg!(windows)
+                    || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+        })
+}
+
 fn encode_posix(command: &str, id: Uuid, marker: &Marker) -> String {
     use std::fmt::Write as _;
     let nonce = &marker.nonce;
@@ -279,4 +286,19 @@ fn encode_powershell(command: &str, id: Uuid, marker: &Marker) -> String {
         "{start} try {{ if (\u{24}{variable}.Length -ne {length}) {{ throw 'Continuum input was incomplete' }}; . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(\u{24}{variable}.ToString())))) }} finally {{ Remove-Variable '{variable}' -ErrorAction SilentlyContinue; {done} }}\r"
     );
     script
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_discovery_uses_only_absolute_path_entries() {
+        let binary = std::env::current_exe().unwrap();
+        let name = binary.file_name().unwrap().to_str().unwrap();
+        let relative = std::env::join_paths([Path::new("."), Path::new("bin")]).unwrap();
+        assert_eq!(locate_shell(name, &relative), None);
+        let mixed = std::env::join_paths([Path::new("."), binary.parent().unwrap()]).unwrap();
+        assert_eq!(locate_shell(name, &mixed), Some(binary));
+    }
 }

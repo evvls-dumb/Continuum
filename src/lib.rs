@@ -2,5 +2,5 @@
 
 pub mod cli;
 pub mod mcp;
-mod setup;
+pub mod setup;
 mod terminal;

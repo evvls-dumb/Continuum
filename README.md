@@ -1,76 +1,89 @@
 # Continuum
 
-Persistent terminals for AI agents.
+**Persistent terminals for coding agents.**
 
-Continuum is a local MCP server that gives coding agents real, interactive terminal sessions. A terminal keeps its working directory, environment, shell functions, and foreground process across tool calls. Use separate terminals for a frontend, backend, test watcher, or REPL.
+Continuum is a local MCP server that gives your agent real terminal sessions. Start a development server, watch a build, or work in a REPL. Each session keeps its working directory, shell variables, and foreground process between tool calls.
+
+[Install](#install) · [Clients](#clients) · [Try it](#try-it) · [Benchmarks](#benchmarks)
 
 ## Install
 
-From a checkout with stable Rust and platform build tools:
+Download the archive for your OS and architecture, verify its `.sha256` file, and extract it. Run the bundled `continuum-install` from the extracted folder. [Archive verification](docs/installation.md#release-archives)
+
+**Linux and macOS** · `~/.local/bin/continuum`
 
 ```sh
-cargo install --path . --locked
-continuum doctor
-continuum setup --all --dry-run
-continuum setup --all
+./continuum-install
 ```
 
-Restart Claude Code or Codex after setup. Both support user and project installation. See [installation](docs/installation.md) for executable archives, checksum verification, and manual registration.
+**Windows** · `%LOCALAPPDATA%\Continuum\bin\continuum.exe`
 
-## Four MCP tools
-
-| Tool | Purpose |
-|---|---|
-| `terminal_create` | Start a persistent shell and return its ID. |
-| `terminal_execute` | Send a shell command, foreground input, or a control key. |
-| `terminal_check` | List open sessions or inspect output and command status. |
-| `terminal_close` | Stop the session and report what cleanup was verified. |
-
-For example, create a named Bash terminal in your project:
-
-```json
-{"name":"backend","shell":"bash","cwd":"/work/project"}
+```powershell
+.\continuum-install.exe
 ```
 
-Use its returned ID in separate `terminal_execute` calls:
+The installer shows a colored Continuum banner and checks the clients it detects. Press Enter to accept the selection, enter client numbers to choose your own, or type `none` for a binary-only install. Restart your clients after registration and follow their MCP approval prompts.
 
-```json
-{"id":"term_REPLACE_WITH_RETURNED_ID","command":"cd backend; export APP_ENV=development","wait_ms":500}
-{"id":"term_REPLACE_WITH_RETURNED_ID","command":"npm run dev","wait_ms":1000}
-```
-
-Save the last `next_cursor` and pass it to `terminal_check` with `mode: "delta"` and a bounded `wait_ms`. Create a second terminal for the frontend or an interactive Python REPL. Send `print(2 + 2)` with `mode: "input"` and `append_newline: true` to the REPL. Send keys such as `CTRL_C` with `mode: "control"`. Call `terminal_close` for sessions you no longer need.
-
-### Dangerous-command warnings
-
-Recognized high-impact shell commands are held before any bytes are sent. The agent explains the risk and asks for approval unless the exact action is already authorized. An authorized call can use `confirm_dangerous: true`. If the user requests it, the agent can disable the advisory for the current server process:
-
-```json
-{"warning_action":"disable","confirm_warning_change":true}
-```
-
-Use `{"warning_action":"enable"}` to re-enable it. The advisory is enabled on startup and has limited command recognition. Client approvals and local account privileges still apply.
-
-### Compact output
-
-Compact output is the default. It folds exact consecutive repeated lines and a narrow class of monotonic progress bars while preserving unique lines, errors, and partial records. It reports what was omitted. Use `format: "plain"` with the same cursor to read the original normalized page, or `format: "raw"` with a separate cursor to read exact retained PTY bytes. Use `mode: "screen"` for the rendered state of a terminal application.
-
-### Demo
+**From source** · Stable Rust and platform build tools
 
 ```sh
 cargo build --release --locked
-uv run scripts/measure.py target/release/continuum --demo
+./target/release/continuum-install
 ```
 
-On Windows, use `target/release/continuum.exe`. See [verification](docs/verification.md) for measured results.
+On Windows, run `target\release\continuum-install.exe`. See the [installation guide](docs/installation.md) for non-interactive options, updates, uninstall, and manual setup.
 
-## Runtime boundary
+## Clients
 
-Sessions live for the lifetime of one Continuum server process. They remain discoverable after agent context compaction if that process survives. A new server starts with an empty registry. Continuum executes with the local account's privileges. Grant access only to clients you trust. See [security](SECURITY.md) and [compatibility](docs/compatibility.md).
+| Client | `setup --agent` | Scope |
+| --- | --- | --- |
+| Codex | `codex` | User or project |
+| Claude Code | `claude-code` | User or project |
+| Google Antigravity IDE and CLI | `antigravity` | User or project |
+| Cursor | `cursor` | User or project |
+| Gemini CLI | `gemini-cli` | User or project |
+| GitHub Copilot CLI | `copilot` | User |
+| VS Code, OpenCode, Cline, Zed, and other local MCP clients | [Manual configuration](docs/installation.md#manual-registration) | Client-managed |
 
-```text
-Agent ── MCP stdio ── Continuum ──┬── PTY / shell A
-                                  └── PTY / shell B
+Continuum installs its bundled workflow skill for Codex and Claude Code. For other clients, the MCP tool descriptions provide the usage instructions.
+
+## Try it
+
+Open a chat in a trusted project and give your agent a task that spans several terminal calls:
+
+> Use Continuum to create a terminal in this project. Run `cd` into a subdirectory, then confirm in a separate call that the working directory persisted. Close the terminal when finished.
+
+| Tool | What it does |
+| --- | --- |
+| `terminal_create` | Starts a PTY-backed shell and returns its ID. |
+| `terminal_execute` | Sends a command, foreground input, or a control key such as `CTRL_C`. |
+| `terminal_check` | Lists sessions or reads output, command state, or the rendered screen. |
+| `terminal_close` | Closes a session and reports the cleanup it verified. |
+
+Use the returned ID to keep working in the same shell. Pass `next_cursor` back to `terminal_check` to read only new output. Sessions last as long as the Continuum process, including across chat context compaction when the client keeps that process running.
+
+**Command warnings** pause recognized high-impact commands before writing them to the terminal. The advisory respects the user's authorization and can be disabled for the current server process. Continuum runs with the local account's permissions. [Security model](SECURITY.md)
+
+## Benchmarks
+
+Compact output is the default. It groups consecutive repeated lines and supported progress updates, preserving unique lines and reporting omissions. Use `plain` with the same cursor to read the original normalized output, or `raw` with its own cursor for exact retained PTY bytes.
+
+| Windows PTY fixture | Plain tokens | Compact tokens | Reduction |
+| --- | ---: | ---: | ---: |
+| 120 repeated warning lines | 1,789 | 509 | 71.55% |
+| Mixed build logs | 6,062 | 4,275 | 29.48% |
+| Unique lines | 2,322 | 2,322 | 0% |
+| Native progress updates | 511 | 511 | 0% |
+
+The Windows launch benchmark counted `o200k_base` tokens in complete structured tool results. The median startup and MCP handshake took **11.2 ms**, PTY startup took **202.6 ms**, and a retained output read took **0.31 ms**. Results vary with workload, hardware, and tokenizer. [Methodology and full results](docs/verification.md)
+
+```sh
+cargo build --release --locked
+uv run scripts/measure.py target/release/continuum --samples 20
 ```
 
-[Protocol](docs/protocol.md) · [Architecture](docs/architecture.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+On Windows, pass `target/release/continuum.exe`. Use `--demo` to try the workflow instead of running the benchmark.
+
+## Project links
+
+[Protocol](docs/protocol.md) · [Compatibility](docs/compatibility.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

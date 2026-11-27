@@ -324,6 +324,22 @@ mod tests {
     }
 
     #[test]
+    fn text_and_screen_recover_after_a_long_fragmented_title() {
+        let mut history = History::new(1024, 4, 16);
+        history.push_text(b"\x1b]2;");
+        for _ in 0..8 {
+            history.push_text(&[b't'; 256]);
+        }
+        history.push_text(b"\x07ready");
+        for mode in [ReadMode::Full, ReadMode::Screen] {
+            assert_eq!(
+                history.read(Format::Plain, mode, 0, 1024).unwrap().output,
+                "ready"
+            );
+        }
+    }
+
+    #[test]
     fn tail_and_full_align_text_and_reject_a_future_cursor() {
         let mut history = History::new(8, 4, 16);
         history.push_text("a🙂deéfg".as_bytes());

@@ -1,36 +1,80 @@
+//! Client detection and configuration for the Continuum CLI and installer.
+
 mod config;
+#[cfg(unix)]
+#[path = "fs_guard/unix.rs"]
+mod fs_guard;
+#[cfg(windows)]
+#[path = "fs_guard/windows.rs"]
+mod fs_guard;
 mod transaction;
 
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use self::{config::Config, transaction::Edit};
 
-#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
-pub(crate) enum Agent {
+/// Coding clients with a Continuum setup adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum Agent {
     ClaudeCode,
     Codex,
+    Antigravity,
+    Cursor,
+    GeminiCli,
+    Copilot,
 }
 
 impl Agent {
-    const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+    /// Clients in installer menu order.
+    pub const ALL: [Self; 6] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Cursor,
+        Self::GeminiCli,
+        Self::Copilot,
+    ];
 
-    pub(crate) fn name(self) -> &'static str {
+    /// The client name shown to users.
+    pub fn name(self) -> &'static str {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+            Self::Cursor => "Cursor",
+            Self::GeminiCli => "Gemini CLI",
+            Self::Copilot => "GitHub Copilot CLI",
         }
     }
 
     fn installed(self) -> bool {
-        which::which(match self {
-            Self::ClaudeCode => "claude",
-            Self::Codex => "codex",
-        })
-        .is_ok()
+        let commands: &[&str] = match self {
+            Self::ClaudeCode => &["claude"],
+            Self::Codex => &["codex"],
+            Self::Antigravity => &["agy", "antigravity"],
+            Self::Cursor => &["cursor", "cursor-agent"],
+            Self::GeminiCli => &["gemini"],
+            Self::Copilot => &["copilot"],
+        };
+        commands.iter().any(|name| which::which(name).is_ok())
+    }
+
+    fn detected(self, environment: &Environment) -> bool {
+        self.installed()
+            || environment.location(self, Scope::User).config.is_file()
+            || desktop_detected(self, &environment.home)
+    }
+
+    fn supports(self, scope: Scope) -> bool {
+        self != Self::Copilot || matches!(scope, Scope::User)
     }
 
     fn skills(self) -> &'static [(&'static str, &'static [u8])] {
@@ -51,7 +95,51 @@ impl Agent {
         match self {
             Self::ClaudeCode => &ALL[..2],
             Self::Codex => &ALL,
+            _ => &[],
         }
+    }
+}
+
+fn desktop_detected(agent: Agent, home: &Path) -> bool {
+    let name = match agent {
+        Agent::Antigravity => "Antigravity",
+        Agent::Codex => "Codex",
+        Agent::Cursor => "Cursor",
+        _ => return false,
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let app = format!("{name}.app");
+        Path::new("/Applications").join(&app).is_dir()
+            || home.join("Applications").join(app).is_dir()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let entry = format!("{}.desktop", name.to_ascii_lowercase());
+        [
+            PathBuf::from("/usr/share/applications"),
+            PathBuf::from("/usr/local/share/applications"),
+            home.join(".local/share/applications"),
+        ]
+        .iter()
+        .any(|directory| directory.join(&entry).is_file())
+    }
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Local"));
+        let install = format!("{name}/{name}.exe");
+        let programs = local.join("Programs");
+        (agent == Agent::Codex && programs.join("OpenAI/Codex/bin/codex.exe").is_file())
+            || programs.join(&install).is_file()
+            || std::env::var_os("ProgramFiles")
+                .is_some_and(|directory| PathBuf::from(directory).join(&install).is_file())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = (name, home);
+        false
     }
 }
 
@@ -83,7 +171,8 @@ pub(crate) struct Options {
 
 struct Location {
     config: PathBuf,
-    skill: PathBuf,
+    skill: Option<PathBuf>,
+    receipt: PathBuf,
 }
 
 struct Environment {
@@ -101,6 +190,9 @@ impl Environment {
         #[allow(deprecated)] // Resolves the OS home, matching the client discovery locations.
         let home =
             std::env::home_dir().ok_or("could not resolve the current user's home directory")?;
+        if !home.is_absolute() {
+            return Err("the home directory must be an absolute path".into());
+        }
         let project = project
             .map_or_else(std::env::current_dir, Ok)
             .map_err(|error| error.to_string())?;
@@ -126,6 +218,43 @@ impl Environment {
         })
     }
 
+    fn receipt_directory(&self) -> PathBuf {
+        self.home.join(".continuum/installations")
+    }
+
+    fn validate_project(&mut self) -> Result<(), String> {
+        let project = fs_guard::Directory::open(&self.project, false).map_err(|error| {
+            format!(
+                "could not open project directory {:?}: {error}",
+                self.project
+            )
+        })?;
+        // Project contents must never include the directory that establishes ownership.
+        for state_parent in self.receipt_directory().ancestors() {
+            match fs_guard::Directory::open(state_parent, false) {
+                Ok(parent)
+                    if project
+                        .same_as(&parent)
+                        .map_err(|error| error.to_string())? =>
+                {
+                    return Err(
+                        "project directory must not contain Continuum’s user installation state"
+                            .into(),
+                    );
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "could not resolve installation state at {state_parent:?}: {error}"
+                    ));
+                }
+            }
+        }
+        self.project = self.project.components().collect();
+        Ok(())
+    }
+
     fn location(&self, agent: Agent, scope: Scope) -> Location {
         let (config, base) = match (agent, scope) {
             (Agent::ClaudeCode, Scope::User) => (
@@ -133,24 +262,67 @@ impl Environment {
                     .as_deref()
                     .unwrap_or(&self.home)
                     .join(".claude.json"),
-                self.claude
-                    .clone()
-                    .unwrap_or_else(|| self.home.join(".claude")),
+                Some(
+                    self.claude
+                        .clone()
+                        .unwrap_or_else(|| self.home.join(".claude")),
+                ),
             ),
-            (Agent::ClaudeCode, Scope::Project) => {
-                (self.project.join(".mcp.json"), self.project.join(".claude"))
-            }
-            (Agent::Codex, Scope::User) => {
-                (self.codex.join("config.toml"), self.home.join(".agents"))
-            }
+            (Agent::ClaudeCode, Scope::Project) => (
+                self.project.join(".mcp.json"),
+                Some(self.project.join(".claude")),
+            ),
+            (Agent::Codex, Scope::User) => (
+                self.codex.join("config.toml"),
+                Some(self.home.join(".agents")),
+            ),
             (Agent::Codex, Scope::Project) => (
                 self.project.join(".codex/config.toml"),
-                self.project.join(".agents"),
+                Some(self.project.join(".agents")),
             ),
+            (Agent::Antigravity, Scope::User) => {
+                (self.home.join(".gemini/config/mcp_config.json"), None)
+            }
+            (Agent::Antigravity, Scope::Project) => {
+                (self.project.join(".agents/mcp_config.json"), None)
+            }
+            (Agent::Cursor, scope) => (self.scope_root(scope).join(".cursor/mcp.json"), None),
+            (Agent::GeminiCli, scope) => {
+                (self.scope_root(scope).join(".gemini/settings.json"), None)
+            }
+            (Agent::Copilot, _) => (self.home.join(".copilot/mcp-config.json"), None),
+        };
+        let skill = base.map(|base| base.join("skills/continuum"));
+        let receipt = match (scope, &skill) {
+            (Scope::User, Some(skill)) => skill.join(".continuum-install.json"),
+            _ => {
+                let mut digest = Sha256::new();
+                digest.update(agent.name());
+                digest.update([0]);
+                match scope {
+                    Scope::Project => digest.update(self.project.as_os_str().as_encoded_bytes()),
+                    Scope::User => {
+                        digest.update([0]);
+                        digest.update(config.as_os_str().as_encoded_bytes());
+                    }
+                }
+                self.receipt_directory().join(format!(
+                    "{}.json",
+                    URL_SAFE_NO_PAD.encode(digest.finalize())
+                ))
+            }
         };
         Location {
             config,
-            skill: base.join("skills/continuum"),
+            skill,
+            receipt,
+        }
+    }
+
+    fn scope_root(&self, scope: Scope) -> &std::path::Path {
+        match scope {
+            Scope::User => &self.home,
+            Scope::Project => &self.project,
         }
     }
 }
@@ -165,42 +337,98 @@ pub(crate) fn change(options: Options, uninstall: bool) -> Result<(), String> {
     if options.project_dir.is_some() && matches!(options.scope, Scope::User) {
         return Err("--project-dir requires --scope project".into());
     }
-    let environment = Environment::load(options.project_dir)?;
+    let mut environment = Environment::load(options.project_dir)?;
+    if matches!(options.scope, Scope::Project) {
+        environment.validate_project()?;
+    }
     let exe = executable()?;
+    if let Some(agent) = options.agent
+        && !agent.supports(options.scope)
+    {
+        return Err(format!("{} setup is available in user scope", agent.name()));
+    }
     let selected: Vec<_> = Agent::ALL
         .into_iter()
         .filter(|agent| {
-            options
-                .agent
-                .map_or(uninstall || agent.installed(), |selected| {
-                    selected == *agent
-                })
+            agent.supports(options.scope)
+                && options
+                    .agent
+                    .map_or(uninstall || agent.detected(&environment), |selected| {
+                        selected == *agent
+                    })
         })
         .collect();
     if selected.is_empty() {
         return Err(
-            "no supported client CLI was found on PATH; install Claude Code or Codex and retry"
-                .into(),
+            "no supported client was detected; use --agent to select a client explicitly".into(),
         );
     }
+    let run = Registration {
+        scope: options.scope,
+        dry_run: options.dry_run,
+        uninstall,
+    };
+    apply_changes(&environment, &selected, &exe, run)
+}
+
+/// Detect supported clients from their commands, profiles, and common desktop locations.
+pub fn detect_user_clients() -> Result<Vec<Agent>, String> {
+    let environment = Environment::load(None)?;
+    Ok(Agent::ALL
+        .into_iter()
+        .filter(|agent| agent.detected(&environment))
+        .collect())
+}
+
+/// Register an installed Continuum executable for the selected clients in user scope.
+pub fn register_user_clients(executable: &Path, agents: &[Agent]) -> Result<(), String> {
+    let environment = Environment::load(None)?;
+    let executable = std::path::absolute(executable).map_err(|error| error.to_string())?;
+    let executable = executable
+        .to_str()
+        .ok_or("the Continuum executable path must be representable as UTF-8")?;
+    let selected: Vec<_> = Agent::ALL
+        .into_iter()
+        .filter(|agent| agents.contains(agent))
+        .collect();
+    let run = Registration {
+        scope: Scope::User,
+        dry_run: false,
+        uninstall: false,
+    };
+    apply_changes(&environment, &selected, executable, run)
+}
+
+struct Registration {
+    scope: Scope,
+    dry_run: bool,
+    uninstall: bool,
+}
+
+fn apply_changes(
+    environment: &Environment,
+    selected: &[Agent],
+    exe: &str,
+    run: Registration,
+) -> Result<(), String> {
+    let Registration {
+        scope,
+        dry_run,
+        uninstall,
+    } = run;
     let mut locks = Vec::new();
     let mut edits = Vec::new();
     let mut planned = Vec::new();
-    for agent in selected {
-        if !uninstall && !agent.installed() {
-            return Err(format!("{} CLI was not found on PATH", agent.name()));
-        }
-        let location = environment.location(agent, options.scope);
-        if uninstall
-            && transaction::read(&location.skill.join(".continuum-install.json"))?.is_none()
-        {
+    for &agent in selected {
+        let location = environment.location(agent, scope);
+        if uninstall && transaction::read(&location.receipt)?.is_none() {
             println!(
                 "{} has no Continuum installation receipt in the selected scope.",
                 agent.name()
             );
             continue;
         }
-        if !options.dry_run {
+        if !dry_run {
             locks.push(transaction::lock(&location.config.with_extension(
                 format!(
                 "{}.continuum.lock",
@@ -208,46 +436,48 @@ pub(crate) fn change(options: Options, uninstall: bool) -> Result<(), String> {
             ),
             ))?);
         }
-        let preserved = plan_edits(agent, &location, &exe, uninstall, &mut edits)
+        let preserved = plan_edits(agent, &location, exe, uninstall, &mut edits)
             .map_err(|error| format!("{}: {error}", agent.name()))?;
-        planned.push((agent, location, preserved));
+        planned.push((agent, preserved));
     }
-    if options.dry_run {
+    if dry_run {
         for edit in edits.iter().filter(|edit| edit.before != edit.after) {
             println!(
-                "Would {} {}",
+                "Would {} {:?}",
                 if edit.after.is_none() {
                     "remove"
                 } else {
                     "write"
                 },
-                edit.path.display()
+                edit.path
             );
         }
     } else {
         for backup in transaction::commit(&edits)? {
-            println!("Backup saved to {}", backup.display());
+            println!("Backup saved to {backup:?}");
         }
         for edit in edits {
             if transaction::read(&edit.path)? != edit.after {
                 return Err(format!(
-                    "post-install verification failed for {}",
-                    edit.path.display()
+                    "post-install verification failed for {:?}",
+                    edit.path
                 ));
             }
         }
     }
-    for (agent, location, preserved) in planned {
-        if !options.dry_run {
+    for (agent, preserved) in planned {
+        if !dry_run {
             if uninstall {
-                for subdir in ["agents", "references", ""] {
-                    let _ = fs::remove_dir(location.skill.join(subdir));
-                }
                 println!("{} uninstall complete.", agent.name());
             } else {
                 println!(
-                    "{} MCP registration and skill verified. Restart the client to use them.",
-                    agent.name()
+                    "{} MCP registration{} verified. Restart the client to use Continuum.",
+                    agent.name(),
+                    if agent.skills().is_empty() {
+                        ""
+                    } else {
+                        " and skill"
+                    }
                 );
             }
         }
@@ -278,7 +508,7 @@ fn plan_edits(
     uninstall: bool,
     edits: &mut Vec<Edit>,
 ) -> Result<Vec<String>, String> {
-    let receipt_path = location.skill.join(".continuum-install.json");
+    let receipt_path = location.receipt.clone();
     let installed = transaction::read(&receipt_path)?;
     if uninstall && installed.is_none() {
         return Ok(Vec::new());
@@ -286,24 +516,21 @@ fn plan_edits(
     let mut receipt: Receipt = installed
         .as_deref()
         .map_or_else(|| Ok(Receipt::default()), serde_json::from_slice)
-        .map_err(|_| {
-            format!(
-                "invalid Continuum installation receipt in {}",
-                receipt_path.display()
-            )
-        })?;
+        .map_err(|_| format!("invalid Continuum installation receipt in {receipt_path:?}"))?;
     let before_config = transaction::read(&location.config)?;
     let mut config = Config::read(agent, before_config.as_deref(), &location.config)?;
     let mut preserved = Vec::new();
     let mut changed = false;
     if uninstall {
-        if let Some(owned) = &receipt.registration {
-            if config.matches(owned) {
-                config.remove();
-                changed = true;
-            } else if config.contains_registration() {
-                preserved.push(location.config.display().to_string());
-            }
+        if receipt
+            .registration
+            .as_ref()
+            .is_some_and(|owned| config.matches(owned))
+        {
+            config.remove();
+            changed = true;
+        } else if config.contains_registration() {
+            preserved.push(format!("{:?}", location.config));
         }
     } else if !config.contains_registration() {
         config.install(exe)?;
@@ -320,8 +547,8 @@ fn plan_edits(
             receipt.registration = Some(exe.into());
         } else {
             return Err(format!(
-                "a conflicting Continuum registration exists in {}; resolve it before setup",
-                location.config.display()
+                "a conflicting Continuum registration exists in {:?}; resolve it before setup",
+                location.config
             ));
         }
     }
@@ -343,7 +570,11 @@ fn plan_edits(
         });
     }
     for &(file, contents) in agent.skills() {
-        let path = location.skill.join(file);
+        let path = location
+            .skill
+            .as_ref()
+            .expect("skill location for agent")
+            .join(file);
         let before = transaction::read(&path)?;
         let owned = before
             .as_ref()
@@ -357,13 +588,12 @@ fn plan_edits(
                     backup: false,
                 });
             } else if before.is_some() {
-                preserved.push(path.display().to_string());
+                preserved.push(format!("{path:?}"));
             }
         } else if before.as_deref() != Some(contents) {
             if before.is_some() && !owned {
                 return Err(format!(
-                    "skill file was modified or pre-existed at {}; preserve or move it before setup",
-                    path.display()
+                    "skill file was modified or pre-existed at {path:?}; preserve or move it before setup"
                 ));
             }
             receipt.skills.insert(file.into(), hash(contents));
@@ -397,15 +627,18 @@ pub(crate) fn diagnose() -> Result<(), String> {
     let exe = executable()?;
     for agent in Agent::ALL {
         println!(
-            "{} CLI {}",
+            "{} {}",
             agent.name(),
-            if agent.installed() {
+            if agent.detected(&environment) {
                 "detected"
             } else {
                 "unavailable"
             }
         );
-        for scope in [Scope::User, Scope::Project] {
+        for scope in [Scope::User, Scope::Project]
+            .into_iter()
+            .filter(|&scope| agent.supports(scope))
+        {
             let location = environment.location(agent, scope);
             let registration = match transaction::read(&location.config)
                 .and_then(|bytes| Config::read(agent, bytes.as_deref(), &location.config))
@@ -421,24 +654,27 @@ pub(crate) fn diagnose() -> Result<(), String> {
             let matching = files
                 .iter()
                 .filter(|(file, contents)| {
-                    transaction::read(&location.skill.join(file))
+                    let skill = location.skill.as_ref().expect("skill location for agent");
+                    transaction::read(&skill.join(file))
                         .ok()
                         .flatten()
                         .as_deref()
                         == Some(*contents)
                 })
                 .count();
-            println!(
-                "  {} scope · {} · {} of {} bundled skill files match",
+            print!(
+                "  {} scope · {}",
                 if matches!(scope, Scope::User) {
                     "User"
                 } else {
                     "Project"
                 },
-                registration,
-                matching,
-                files.len()
+                registration
             );
+            if !files.is_empty() {
+                print!(" · {matching} of {} bundled skill files match", files.len());
+            }
+            println!();
         }
     }
     Ok(())

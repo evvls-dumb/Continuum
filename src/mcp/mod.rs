@@ -1,5 +1,6 @@
 //! Local MCP stdio server.
 
+mod transport;
 mod warning;
 
 use std::{
@@ -426,8 +427,16 @@ impl ServerHandler for Server {
 pub(crate) async fn serve(settings: Settings) -> Result<(), String> {
     let manager = Arc::new(Manager::new(settings));
     let (stdin, stdout) = stdio_pipes();
-    let transport = AsyncRwTransport::new(stdin, stdout).with_max_line_length(MAX_FRAME);
-    let server = Server::new(Arc::clone(&manager));
+    let requests = transport::Requests::default();
+    let transport = transport::BoundedTransport {
+        inner: AsyncRwTransport::new(stdin, stdout).with_max_line_length(MAX_FRAME),
+        requests: requests.clone(),
+        initialized: false,
+    };
+    let server = transport::BoundedService {
+        inner: Server::new(Arc::clone(&manager)),
+        requests,
+    };
     let signal = termination_signal();
     tokio::pin!(signal);
     let service = tokio::select! {
