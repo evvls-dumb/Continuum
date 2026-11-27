@@ -266,7 +266,7 @@ async fn wait_for(client: &mut Mcp, id: &str, expected: &str) -> String {
 async fn available_secondary_shells_and_large_unicode_command() {
     let mut client = Mcp::start(&[]).await;
     let candidates = if cfg!(windows) {
-        &["cmd", "pwsh"][..]
+        &["cmd"][..]
     } else {
         &["sh", "zsh", "pwsh"][..]
     };

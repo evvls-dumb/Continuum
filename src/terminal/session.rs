@@ -21,7 +21,7 @@ use super::{
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 8 } else { 2 });
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, clap::Args)]
@@ -1003,10 +1003,7 @@ impl Session {
             let result = if rejected {
                 Err(Error::Inactive)
             } else {
-                writer
-                    .write_all(&input.bytes)
-                    .and_then(|()| writer.flush())
-                    .map_err(|_| Error::Uncertain)
+                write_input(writer.as_mut(), &input.bytes).map_err(|_| Error::Uncertain)
             };
             if let Some(receipt) = input.receipt {
                 let mut state = lock(&self.shared);
@@ -1032,6 +1029,22 @@ impl Session {
             self.notify();
         }
     }
+}
+
+fn write_input(writer: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
+    if cfg!(target_os = "macos") {
+        // Darwin's tty input queue can drop characters from large bursts while
+        // Bash redraws a multiline command. Give the reader time between chunks.
+        for (index, chunk) in bytes.chunks(128).enumerate() {
+            if index != 0 {
+                thread::sleep(Duration::from_millis(2));
+            }
+            writer.write_all(chunk)?;
+        }
+    } else {
+        writer.write_all(bytes)?;
+    }
+    writer.flush()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

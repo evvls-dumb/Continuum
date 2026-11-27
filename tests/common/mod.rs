@@ -172,7 +172,17 @@ impl Mcp {
 }
 
 pub fn shell() -> &'static str {
-    if cfg!(windows) { "powershell" } else { "bash" }
+    if cfg!(windows) {
+        // Match the server's auto selection while the dedicated ConPTY test
+        // continues to exercise Windows PowerShell.
+        if which::which("pwsh").is_ok() {
+            "pwsh"
+        } else {
+            "powershell"
+        }
+    } else {
+        "bash"
+    }
 }
 
 pub fn select<'a>(unix: &'a str, windows: &'a str) -> &'a str {
