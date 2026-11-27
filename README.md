@@ -26,7 +26,7 @@ Each session runs in a pseudoterminal (PTY), the same kind of interface a termin
 
 ## Install
 
-From a release bundle, verify the archive against its `.sha256` file, extract it, and run the bundled installer from the extracted folder. From a source checkout, run `cargo build --release --locked` with stable Rust and your platform's native build tools. [Archive verification and build prerequisites](docs/installation.md)
+From a release bundle, verify the archive against its `.sha256` file, extract it, and run the bundled installer from the extracted folder. From a source checkout, run `cargo build --release --locked` with stable Rust and your platform's native build tools. [Release downloads](https://github.com/evvls-dumb/Continuum/releases) · [Archive verification and build prerequisites](docs/installation.md)
 
 | Platform | From an extracted bundle | From a source checkout after building |
 | --- | --- | --- |

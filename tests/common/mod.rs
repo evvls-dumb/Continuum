@@ -93,17 +93,58 @@ impl Mcp {
     }
 
     pub async fn create(&mut self, args: Value) -> String {
-        let result = self.ok("terminal_create", args).await;
+        let mut result = self.ok("terminal_create", args).await;
+        let id = result["id"].as_str().unwrap().to_string();
+        let mut cursor = result["output_cursor"].clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        while result["state"] == "starting" && tokio::time::Instant::now() < deadline {
+            result = self
+                .ok(
+                    "terminal_check",
+                    json!({"id":id,"cursor":cursor,"wait_ms":250}),
+                )
+                .await;
+            cursor = result["next_cursor"].clone();
+        }
         assert_eq!(result["state"], "active", "{result}");
-        result["id"].as_str().unwrap().to_string()
+        id
     }
 
     pub async fn command(&mut self, id: &str, command: &str) -> Value {
-        self.ok(
-            "terminal_execute",
-            json!({"id":id,"command":command,"wait_ms":3000}),
-        )
-        .await
+        let result = self
+            .ok(
+                "terminal_execute",
+                json!({"id":id,"command":command,"wait_ms":3000}),
+            )
+            .await;
+        self.wait_for_completion(id, result).await
+    }
+
+    pub async fn wait_for_completion(&mut self, id: &str, mut result: Value) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        while matches!(
+            result["command_state"].as_str(),
+            Some("submitted" | "running")
+        ) && tokio::time::Instant::now() < deadline
+        {
+            let snapshot = self
+                .ok(
+                    "terminal_check",
+                    json!({"id":id,"cursor":result["next_cursor"],"wait_ms":250}),
+                )
+                .await;
+            let output = [
+                result["output"].as_str().unwrap(),
+                snapshot["output"].as_str().unwrap(),
+            ]
+            .concat();
+            result
+                .as_object_mut()
+                .unwrap()
+                .extend(snapshot.as_object().unwrap().clone());
+            result["output"] = Value::String(output);
+        }
+        result
     }
 
     pub async fn finish(mut self) {

@@ -82,9 +82,19 @@ async fn discover_persist_and_close() {
             "{result}"
         );
     }
-    let delta_args = json!({"id":id,"cursor":start["next_cursor"],"format":"plain"});
-    let a = client.ok("terminal_check", delta_args.clone()).await;
-    let b = client.ok("terminal_check", delta_args).await;
+    let a = client
+        .ok(
+            "terminal_check",
+            json!({"id":id,"cursor":start["next_cursor"],"format":"plain"}),
+        )
+        .await;
+    let page_bytes = cursor(&a["next_cursor"]) - cursor(&start["next_cursor"]);
+    let b = client
+        .ok(
+            "terminal_check",
+            json!({"id":id,"cursor":start["next_cursor"],"format":"plain","max_bytes":page_bytes}),
+        )
+        .await;
     assert_eq!(a["output"], b["output"]);
     assert!(a["next_cursor"].as_str().unwrap().parse::<u64>().unwrap() > 0);
     let list = client.ok("terminal_check", json!({})).await;
@@ -127,6 +137,7 @@ async fn warning_holds_write_until_confirmed_and_toggle_is_scoped() {
             json!({"id":id,"command":command,"confirm_dangerous":true,"wait_ms":3000}),
         )
         .await;
+    let output = client.wait_for_completion(&id, output).await;
     assert_eq!(output["command_state"], "completed", "{output}");
     assert!(!temp.path().join("fixture-a").exists(), "{output}");
     let invalid = client
@@ -296,6 +307,7 @@ async fn available_secondary_shells_and_large_unicode_command() {
             json!({"id":id,"command":command,"wait_ms":5000,"max_bytes":65536}),
         )
         .await;
+    let response = client.wait_for_completion(&id, response).await;
     assert_eq!(response["command_state"], "completed", "{response}");
     wait_for(&mut client, &id, "UNICODE: español and 世界").await;
     client.finish().await;
@@ -399,10 +411,12 @@ async fn compact_pages_share_plain_cursor_and_keep_unique_diagnostics() {
             json!({"id":id,"cursor":before["next_cursor"],"format":"plain"}),
         )
         .await;
+    // The shell may print its next prompt between reads. Compare the same byte range.
+    let page_bytes = cursor(&plain["next_cursor"]) - cursor(&before["next_cursor"]);
     let compact = client
         .ok(
             "terminal_check",
-            json!({"id":id,"cursor":before["next_cursor"],"format":"compact"}),
+            json!({"id":id,"cursor":before["next_cursor"],"format":"compact","max_bytes":page_bytes}),
         )
         .await;
     assert_eq!(plain["next_cursor"], compact["next_cursor"]);
@@ -436,6 +450,10 @@ async fn compact_pages_share_plain_cursor_and_keep_unique_diagnostics() {
         .await;
     assert_eq!(screen["alternate_screen"], false);
     client.finish().await;
+}
+
+fn cursor(value: &Value) -> u64 {
+    value.as_str().unwrap().parse().unwrap()
 }
 
 #[tokio::test]

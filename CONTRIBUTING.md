@@ -39,7 +39,7 @@ Keep stdout reserved for MCP messages in `serve` mode. Preserve the four public 
 
 - Include the Continuum version, OS, shell, and client version. Describe the expected and observed behavior and provide the smallest reproduction you can share.
 - For startup or registration errors, run `continuum doctor` and include the relevant lines. Remove tokens, secrets, personal paths, and unrelated terminal output before sharing. Report security concerns privately. [Security reporting](SECURITY.md)
-- In pull requests, explain why the change is needed and list the checks and platforms you actually ran. Update the relevant docs and add an Unreleased changelog entry for user-facing changes. [Changelog](CHANGELOG.md)
+- In pull requests, explain why the change is needed and list the checks and platforms you actually ran. Update the relevant docs and call out user-facing changes for the release notes.
 
 ## Keep local artifacts out of Git
 

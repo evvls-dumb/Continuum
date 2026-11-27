@@ -144,13 +144,19 @@ impl Shell {
             Self::Bash => command.args(["--noprofile", "--norc", "-i"]),
             Self::Zsh => command.args(["-f", "-i"]),
             Self::Sh => command.arg("-i"),
-            Self::Powershell | Self::Pwsh => command.args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NoExit",
-                "-Command",
-                "Remove-Module PSReadLine -ErrorAction SilentlyContinue; [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding",
-            ]),
+            Self::Powershell | Self::Pwsh => {
+                let mut startup = "Remove-Module PSReadLine -ErrorAction SilentlyContinue; [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding".to_owned();
+                if cfg!(unix) {
+                    // The Unix ConsoleHost can consume input while initializing its readline loop.
+                    use std::fmt::Write as _;
+                    let _ = write!(
+                        startup,
+                        "; [Console]::WriteLine(('[[continuum:'+'{}:ready]]'))",
+                        marker.nonce
+                    );
+                }
+                command.args(["-NoLogo", "-NoProfile", "-NoExit", "-Command", &startup]);
+            }
             Self::Cmd => {
                 command.args(["/D", "/Q"]);
                 command.env("PROMPT", marker.cmd_prompt());
@@ -166,7 +172,7 @@ impl Shell {
     }
 
     pub(super) fn bootstrap(self, marker: &Marker) -> Option<Vec<u8>> {
-        if self == Self::Cmd {
+        if self == Self::Cmd || (cfg!(unix) && self.powershell()) {
             return None;
         }
         let body = if self.powershell() {
@@ -264,7 +270,7 @@ fn encode_powershell(command: &str, id: Uuid, marker: &Marker) -> String {
     let nonce = &marker.nonce;
     let encoded = STANDARD.encode(command);
     let start = format!("[Console]::Write(('[[continuum:'+'{nonce}:start:{id}]]'));");
-    let done = format!("[Console]::Write(('[[continuum:'+'{nonce}:done:{id}:?]]'))");
+    let done = format!("[Console]::WriteLine(('[[continuum:'+'{nonce}:done:{id}:?]]'))");
     if encoded.len() <= 512 {
         return format!(
             "{start} try {{ . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')))) }} finally {{ {done} }}\r"
