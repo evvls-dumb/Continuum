@@ -721,7 +721,12 @@ impl Session {
             self.fail("could not open PTY input and output streams");
             return;
         };
-        lock(&self.shared).history = Some(History::new(capacity, size.rows, size.cols));
+        let mut history = History::new(capacity, size.rows, size.cols);
+        if self.info.shell.powershell() {
+            // PowerShell's console input can query the terminal cursor.
+            history.enable_cursor_reports();
+        }
+        lock(&self.shared).history = Some(history);
         let read_session = Arc::clone(self);
         let Ok(reader) = thread::Builder::new()
             .name("continuum-reader".into())
@@ -903,9 +908,21 @@ impl Session {
                     let (text, events) = decoder.push(bytes);
                     {
                         let mut state = lock(&self.shared);
+                        let report_positions = cfg!(unix) || state.phase == Lifecycle::Active;
                         if let Some(history) = &mut state.history {
                             history.push_raw(bytes);
                             history.push_text(text);
+                            let reports = history.take_cursor_reports();
+                            if report_positions
+                                && !reports.is_empty()
+                                && let Some(sender) = &state.sender
+                            {
+                                let _ = sender.try_send(Input {
+                                    bytes: reports,
+                                    receipt: None,
+                                    command: None,
+                                });
+                            }
                         }
                         state.activity = now_ms();
                         for event in events {

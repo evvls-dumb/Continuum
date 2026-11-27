@@ -3,7 +3,7 @@
 | Target | Verification |
 |---|---|
 | Windows x86-64 | Native ConPTY protocol and setup tests on Windows 11. PowerShell 5.1 ran the full protocol scenarios. PowerShell 7 and cmd passed shell smoke tests. |
-| Linux x86-64 | Linux PTY protocol and setup tests in Ubuntu under WSL2. Bash ran the full protocol scenarios. sh passed a shell smoke test. |
+| Linux x86-64 | Linux PTY protocol and setup tests in Ubuntu under WSL2. Bash ran the full protocol scenarios. sh and PowerShell 7.7 passed shell smoke tests. |
 | Linux ARM64 | Native CI job configured. |
 | macOS ARM64 and x86-64 | Native CI jobs configured. |
 | Windows ARM64 | Runtime and release toolchain unverified. |

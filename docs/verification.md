@@ -4,10 +4,10 @@
 
 | Check | Result |
 |---|---|
-| Locked test suite | 30 tests passed on Windows x86-64 and 31 on Ubuntu x86-64 under WSL2. |
+| Locked test suite | 31 tests passed on Windows x86-64 and 32 on Ubuntu x86-64 under WSL2. |
 | Real PTY stress | Both environments opened 16 simultaneous sessions, wrote concurrently, verified isolation and eviction, and closed a live output producer. |
 | MCP protocol | Subprocess tests covered handshake, four-tool discovery, input validation, output cursors, cancellable polling, foreground checks, and EOF shutdown. |
-| Shells | Windows PowerShell 5.1, PowerShell 7, and cmd. Linux Bash and sh. Tests exercised state, Unicode, multiline input, and status where available. |
+| Shells | Windows PowerShell 5.1, PowerShell 7, and cmd. Linux Bash, sh, and PowerShell 7.7. Tests exercised state, Unicode, multiline input, and status where available. |
 | Client setup | Claude Code 2.1.311 connected using an isolated configuration. Codex CLI 0.171.0 resolved the stdio registration and completed the workflow through its app server. |
 | New client adapters | Isolated configuration tests covered setup and uninstall for Antigravity, Cursor, Gemini CLI, and GitHub Copilot CLI on both hosts. These checks verified the generated files, executable paths, and preservation of existing settings. |
 | Rust installer | Windows and WSL2 passed detected client registration, multi-client selection, cancellation, collision protection, replacement, and reinstall. Windows ConPTY and a Linux PTY displayed the colored banner and detected-client highlight. The verified Windows release ZIP ran its bundled installer and registered Antigravity in an isolated profile. |

@@ -144,6 +144,20 @@ impl Mcp {
                 .extend(snapshot.as_object().unwrap().clone());
             result["output"] = Value::String(output);
         }
+        if cfg!(windows)
+            && matches!(
+                result["command_state"].as_str(),
+                Some("submitted" | "running")
+            )
+        {
+            let raw = self
+                .ok(
+                    "terminal_check",
+                    json!({"id":id,"mode":"tail","format":"raw","max_bytes":1024}),
+                )
+                .await;
+            result["raw_tail_base64"] = raw["output"].clone();
+        }
         result
     }
 

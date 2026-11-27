@@ -270,7 +270,11 @@ fn encode_powershell(command: &str, id: Uuid, marker: &Marker) -> String {
     let nonce = &marker.nonce;
     let encoded = STANDARD.encode(command);
     let start = format!("[Console]::Write(('[[continuum:'+'{nonce}:start:{id}]]'));");
-    let done = format!("[Console]::WriteLine(('[[continuum:'+'{nonce}:done:{id}:?]]'))");
+    // Start the completion record on a fresh line, even when the command
+    // leaves the cursor at the right margin.
+    let done = format!(
+        "[Console]::WriteLine(); [Console]::WriteLine(('[[continuum:'+'{nonce}:done:{id}:?]]'))"
+    );
     if encoded.len() <= 512 {
         return format!(
             "{start} try {{ . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')))) }} finally {{ {done} }}\r"

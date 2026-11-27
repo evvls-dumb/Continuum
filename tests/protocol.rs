@@ -280,14 +280,7 @@ async fn available_secondary_shells_and_large_unicode_command() {
             output["command_state"], "completed",
             "{candidate}: {output}"
         );
-        assert!(
-            output["output"]
-                .as_str()
-                .unwrap()
-                .lines()
-                .any(|line| line.trim() == "SECONDARY_SHELL_OK"),
-            "{candidate}: {output}"
-        );
+        wait_for(&mut client, &id, "SECONDARY_SHELL_OK").await;
         client
             .ok("terminal_close", json!({"id":id,"force":true}))
             .await;

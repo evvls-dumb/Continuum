@@ -194,12 +194,42 @@ impl Perform for Plain {
     }
 }
 
+#[derive(Default)]
+struct CursorReports {
+    enabled: bool,
+    bytes: Vec<u8>,
+}
+
+impl vt100::Callbacks for CursorReports {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        command: char,
+    ) {
+        use std::io::Write as _;
+        if self.enabled
+            && self.bytes.len() < 128
+            && i1.is_none()
+            && i2.is_none()
+            && command == 'n'
+            && params == [&[6]]
+        {
+            let (row, col) = screen.cursor_position();
+            let (_, cols) = screen.size();
+            let _ = write!(self.bytes, "\x1b[{};{}R", row + 1, cols.get().min(col + 1));
+        }
+    }
+}
+
 pub(super) struct History {
     raw: Ring,
     plain: Ring,
     parser: vte::Parser,
     text: Plain,
-    screen: vt100::Parser,
+    screen: vt100::Parser<CursorReports>,
 }
 
 impl History {
@@ -209,12 +239,21 @@ impl History {
             plain: Ring::new(capacity),
             parser: vte::Parser::new(),
             text: Plain::default(),
-            screen: vt100::Parser::new(
+            screen: vt100::Parser::new_with_callbacks(
                 std::num::NonZeroU16::new(rows).unwrap_or(std::num::NonZeroU16::MIN),
                 std::num::NonZeroU16::new(cols).unwrap_or(std::num::NonZeroU16::MIN),
                 0,
+                CursorReports::default(),
             ),
         }
+    }
+
+    pub(super) fn enable_cursor_reports(&mut self) {
+        self.screen.callbacks_mut().enabled = true;
+    }
+
+    pub(super) fn take_cursor_reports(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.screen.callbacks_mut().bytes)
     }
 
     pub(super) fn push_raw(&mut self, bytes: &[u8]) {
@@ -337,6 +376,18 @@ mod tests {
                 "ready"
             );
         }
+    }
+
+    #[test]
+    fn enabled_cursor_reports_use_the_screen_position() {
+        let mut history = History::new(1024, 8, 16);
+        history.push_text(b"\x1b[6n");
+        assert!(history.take_cursor_reports().is_empty());
+        history.enable_cursor_reports();
+        history.push_text(b"\x1b[3;6H\x1b[");
+        history.push_text(b"6n");
+        assert_eq!(history.take_cursor_reports(), b"\x1b[3;6R");
+        assert!(history.take_cursor_reports().is_empty());
     }
 
     #[test]
