@@ -52,5 +52,5 @@ try {
         $item = Join-Path $stage $name
         if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item }
     }
-    Remove-Item -LiteralPath $stage
+    Remove-Item -LiteralPath $stage -Force
 }
